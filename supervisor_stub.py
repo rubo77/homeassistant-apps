@@ -78,14 +78,6 @@ def _caller(token):
     return None, None
 
 
-def _caller_meta(slug):
-    """addon_meta.json of the calling add-on (api flags for gating)."""
-    try:
-        return json.loads((DATA_DIR / slug / "addon_meta.json").read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
 def caller_slug(ip):
     """Container name (ha_apps_<slug>) of the calling add-on, or None."""
     try:
@@ -181,20 +173,23 @@ class Stub(BaseHTTPRequestHandler):
         /core/api/* -> HA /api/*; add-ons with homeassistant_api call
         exactly that path, auth_api consumers go to /auth. Only proxied
         when the caller's own token maps to an add-on that declared the
-        matching flag — every other caller falls back to stub answers."""
+        matching flag — every other caller falls back to stub answers.
+        The flags come from the tokens.json entry written by the
+        integration, NOT from /data/addon_meta.json — that file sits in
+        the add-on's own rw-mounted data dir, so a container could
+        rewrite its own permissions."""
         path = self.path
         wants_api = path.startswith(("/api", "/core/api", "/auth"))
-        slug, entry = _caller(self._caller_token())
+        _slug, entry = _caller(self._caller_token())
         if not entry:
             if wants_api:
                 self._deny("no add-on API token")
                 return True
             return False
-        meta = _caller_meta(slug)
         if path.startswith("/auth"):
-            allowed = meta.get("auth_api")
+            allowed = entry.get("auth_api")
         elif path.startswith(("/api", "/core/api")):
-            allowed = meta.get("homeassistant_api")
+            allowed = entry.get("homeassistant_api")
         else:
             return False
         if not allowed:

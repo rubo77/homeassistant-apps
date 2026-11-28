@@ -86,7 +86,9 @@ SIGN_TTL = timedelta(hours=24)
 
 
 def _read_tokens() -> dict:
-    """{ha_url, addons: {slug: {stub_token, ha_token, refresh_token_id}}}."""
+    """{ha_url, addons: {slug: {stub_token, ha_token, refresh_token_id,
+    homeassistant_api, auth_api}}} — the api flags live here (not in the
+    add-on's rw-mounted /data) so a container cannot escalate itself."""
     try:
         data = json.loads(TOKENS_FILE.read_text())
     except (OSError, ValueError):
@@ -125,12 +127,26 @@ async def _ensure_addon_token(request, slug: str, addon: dict) -> bool:
     """Per-add-on HA access token: the supervisor stub maps the add-on's
     own stub token to this token when it proxies /core/api calls.
     Only minted when the add-on declares homeassistant_api or auth_api.
-    Returns True when a fresh token was minted."""
-    if not (addon.get("homeassistant_api") or addon.get("auth_api")):
-        return False
+    The declared flags are stored in the tokens.json entry — the stub
+    gates proxying on them since /data/addon_meta.json is writable by
+    the add-on itself. Returns True when a fresh token was minted."""
     hass = request.app["hass"]
     tokens = await hass.async_add_executor_job(_read_tokens)
-    if slug in tokens["addons"]:
+    declared = {
+        "homeassistant_api": bool(addon.get("homeassistant_api")),
+        "auth_api": bool(addon.get("auth_api")),
+    }
+    entry = tokens["addons"].get(slug)
+    if not (declared["homeassistant_api"] or declared["auth_api"]):
+        if entry is not None:
+            await _revoke_addon_token(hass, slug, entry)
+        return False
+    if entry is not None:
+        # existing identity: keep the stored flags in sync with the
+        # catalog (upgrades can change declarations)
+        if any(entry.get(k) != v for k, v in declared.items()):
+            entry.update(declared)
+            await hass.async_add_executor_job(_write_tokens, tokens)
         return False
     user = request.get("hass_user")
     if user is None:
@@ -154,6 +170,7 @@ async def _ensure_addon_token(request, slug: str, addon: dict) -> bool:
         "stub_token": secrets.token_hex(16),
         "ha_token": hass.auth.async_create_access_token(refresh),
         "refresh_token_id": refresh.id,
+        **declared,
     }
     await hass.async_add_executor_job(_write_tokens, tokens)
     _LOGGER.info(

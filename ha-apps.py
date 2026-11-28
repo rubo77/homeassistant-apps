@@ -762,16 +762,16 @@ def build_run_args(addon, slug, extra_ports=()):
         options_file = data_dir / "options.json"
         if not options_file.exists():
             options_file.write_text(json.dumps(options))
-    # the stub merges this into /addons/self/info (ingress_port, version)
-    # and uses the api flags to gate proxying to the real HA API
+    # the stub merges this into /addons/self/info (name, version,
+    # ingress). Display only — api flags are NOT stored here: this file
+    # is inside the add-on's rw-mounted /data, the stub gates on the
+    # flags in the tokens.json entry instead
     (data_dir / "addon_meta.json").write_text(json.dumps({
         "slug": slug,
         "name": addon["name"],
         "version": addon["version"],
         "ingress_port": addon.get("ingress_port"),
         "webui_port": addon.get("webui_port"),
-        "homeassistant_api": addon.get("homeassistant_api"),
-        "auth_api": addon.get("auth_api"),
     }))
     args.append(addon["image"])
     return args
