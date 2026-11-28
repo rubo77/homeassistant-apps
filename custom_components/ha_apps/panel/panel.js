@@ -258,6 +258,29 @@ const TAG_FILTERS = {
   update:           (a) => !!a.update_available,
 };
 
+/* escaping for values that end up in innerHTML — every add-on field
+ * from config.yaml (name, description, url, icon, options, ...) is
+ * third-party content and must go through esc(); attribute contexts
+ * need the quotes covered too */
+const esc = (s) =>
+  String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+/* URL allowlist for href/src built from add-on fields or markdown:
+ * http(s), same-origin absolute paths, anchors and plain relative
+ * paths — everything with another scheme (javascript:, data:, vbscript:)
+ * collapses to "#" */
+const safeUrl = (u) => {
+  const s = String(u ?? "").trim();
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[^\s"'<>]*$/.test(s) && !/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  return "#";
+};
+
 class HaAppsPanel extends HTMLElement {
   constructor() {
     super();
@@ -383,7 +406,7 @@ class HaAppsPanel extends HTMLElement {
   _supExplanation(keys) {
     return keys.map((k) => {
       const txt = this._t("sup_" + k);
-      return `<li><code>${k}</code>: ${txt === "sup_" + k ? this._t("sup_unknown") : txt}</li>`;
+      return `<li><code>${esc(k)}</code>: ${txt === "sup_" + k ? this._t("sup_unknown") : txt}</li>`;
     }).join("");
   }
 
@@ -398,21 +421,21 @@ class HaAppsPanel extends HTMLElement {
         `${this._diskLow ? ` <span class="badtext">${this._t("below_min", {min: this._status.min_free_mb})}</span>` : ""}</p>`
       : "";
     dlg.querySelector(".dlgbody").innerHTML = `
-      <h3>${this._t("install_title", {name: a.name})}</h3>
+      <h3>${this._t("install_title", {name: esc(a.name)})}</h3>
       <table class="meta">
-        <tr><th>${this._t("image")}</th><td><code>${a.image || "?"}</code></td></tr>
-        <tr><th>${this._t("version")}</th><td>${a.version || "?"}</td></tr>
-        <tr><th>${this._t("source")}</th><td>${a.repo}</td></tr>
-        ${a.webui_port ? `<tr><th>${this._t("web_port")}</th><td>${a.webui_port}</td></tr>` : ""}
+        <tr><th>${this._t("image")}</th><td><code>${esc(a.image || "?")}</code></td></tr>
+        <tr><th>${this._t("version")}</th><td>${esc(a.version || "?")}</td></tr>
+        <tr><th>${this._t("source")}</th><td>${esc(a.repo)}</td></tr>
+        ${a.webui_port ? `<tr><th>${this._t("web_port")}</th><td>${esc(a.webui_port)}</td></tr>` : ""}
       </table>
       ${disk}
       ${warn}
       ${a.special
-        ? `<div class="okbox">${this._t("auto_setup", {notes: (a.special.auto || []).join("; ")})}</div>`
+        ? `<div class="okbox">${this._t("auto_setup", {notes: esc((a.special.auto || []).join("; "))})}</div>`
         : ""}
       ${(a.post_install || []).length
         ? `<div class="notebox">${this._t("todo_after")}<ul>` +
-          a.post_install.map((n) => `<li>${this._note(n)}</li>`).join("") +
+          a.post_install.map((n) => `<li>${esc(this._note(n))}</li>`).join("") +
           `</ul></div>`
         : ""}`;
     dlg.querySelector("#dlggo").disabled = !!this._diskLow;
@@ -430,7 +453,7 @@ class HaAppsPanel extends HTMLElement {
   _confirmRemove(a) {
     const dlg = this.shadowRoot.querySelector("#rmdlg");
     dlg.querySelector(".dlgbody").innerHTML = `
-      <h3>${this._t("remove_title", {name: a.name})}</h3>
+      <h3>${this._t("remove_title", {name: esc(a.name)})}</h3>
       <div class="notebox"><strong>${this._t("remove_keep")}</strong> — ${this._t("remove_keep_hint")}</div>
       <div class="warnbox" style="margin-top:8px"><strong>${this._t("remove_purge")}</strong> — ${this._t("remove_purge_hint")}</div>`;
     dlg.showModal();
@@ -469,7 +492,10 @@ class HaAppsPanel extends HTMLElement {
       if (this._detail?.slug === slug) {
         const fresh = await this._api("GET", `addon/${slug}`).catch(() => null);
         if (fresh)
-          this._renderDetail(this._detail.el, fresh, this._detail.markdown);
+          this._renderDetail(
+            this._detail.el, fresh, this._detail.markdown,
+            this._detail.signed
+          );
       }
     }
   }
@@ -483,21 +509,24 @@ class HaAppsPanel extends HTMLElement {
     this._wireDetailActions(d.el, d.a);
   }
 
-  _md(src, repo, slug) {
+  _md(src, repo, slug, signed = {}) {
     // minimal markdown: headings, bold/italic, inline code, fenced code,
-    // links, images (relative paths resolved against the repo cache), lists
-    const esc = (s) =>
-      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const raw = (p) =>
-      p.startsWith("http") ? p : `/api/ha_apps/raw/${repo}/${slug}/${p}`;
+    // links, images (relative paths need signed repo-cache URLs), lists
+    const imgUrl = (p) =>
+      /^https?:\/\//i.test(p) ? p : (signed[p] || "");
     let html = esc(src);
     html = html.replace(/```(\w*)\n([\s\S]*?)```/g,
       (_m, _l, c) => `<pre><code>${c.trimEnd()}</code></pre>`);
     html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g,
-      (_m, alt, src2) => `<img class="mdimg" src="${raw(src2)}" alt="${alt}">`);
+      (_m, alt, src2) => {
+        const u = imgUrl(src2);
+        return u
+          ? `<img class="mdimg" src="${esc(u)}" alt="${alt}">`
+          : `<code>${alt || esc(src2)}</code>`;
+      });
     html = html.replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g,
-      (_m, t, u) => `<a href="${u}" target="_blank" rel="noopener">${t}</a>`);
+      (_m, t, u) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${t}</a>`);
     html = html.replace(/^###### (.*)$/gm, "<h6>$1</h6>")
       .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
       .replace(/^#### (.*)$/gm, "<h4>$1</h4>")
@@ -526,7 +555,23 @@ class HaAppsPanel extends HTMLElement {
         this._api("GET", `readme/${repo}/${dir}`)
           .catch(() => ({ markdown: "" })),
       ]);
-      this._renderDetail(detail, info, readme.markdown || "");
+      const markdown = readme.markdown || "";
+      // relative README images live in the repo cache behind the
+      // authenticated raw view — fetch signed URLs for the <img> tags
+      const imgPaths = [...new Set(
+        [...markdown.matchAll(/!\[[^\]]*\]\(([^)\s]+)[^)]*\)/g)]
+          .map((m) => m[1])
+          .filter((p) => !/^https?:/i.test(p))
+      )];
+      let signed = {};
+      if (imgPaths.length) {
+        const res = await this._api("POST", "sign", {
+          repo, slug: dir, paths: imgPaths,
+        }).catch(() => null);
+        if (res?.urls)
+          for (const [p, u] of Object.entries(res.urls)) signed[esc(p)] = u;
+      }
+      this._renderDetail(detail, info, markdown, signed);
     } catch (err) {
       const msg = err?.error || err?.message || JSON.stringify(err);
       console.error("[HA_APPS] detail load failed:", slug, err);
@@ -545,28 +590,28 @@ class HaAppsPanel extends HTMLElement {
     this.shadowRoot.querySelector("#browser").style.display = "block";
   }
 
-  _renderDetail(detail, a, markdown) {
-    this._detail = { slug: a.slug, el: detail, a, markdown };
+  _renderDetail(detail, a, markdown, signed = {}) {
+    this._detail = { slug: a.slug, el: detail, a, markdown, signed };
     const optRows = Object.entries(a.options || {}).map(
       ([k, v]) =>
-        `<tr><td><code>${k}</code></td><td>${JSON.stringify(v)}</td></tr>`
+        `<tr><td><code>${esc(k)}</code></td><td>${esc(JSON.stringify(v))}</td></tr>`
     );
     const portRows = Object.entries(a.ports || {}).map(
       ([c, h]) =>
-        `<tr><td><code>${c}</code></td><td>${h ?? this._t("disabled")}</td>` +
-        `<td>${a.ports_description?.[c] || ""}</td></tr>`
+        `<tr><td><code>${esc(c)}</code></td><td>${esc(h ?? this._t("disabled"))}</td>` +
+        `<td>${esc(a.ports_description?.[c] || "")}</td></tr>`
     );
     const meta = [
-      [this._t("version"), a.version],
-      [this._t("source"), a.repo],
-      [this._t("image"), `<code>${a.image || "?"}</code>`],
+      [this._t("version"), esc(a.version)],
+      [this._t("source"), esc(a.repo)],
+      [this._t("image"), `<code>${esc(a.image || "?")}</code>`],
       [
         this._t("size"),
         (a.image_size
-          ? `${a.image_size} ${this._t("installed_suffix")}`
+          ? `${esc(a.image_size)} ${this._t("installed_suffix")}`
           : a.download_size_mb
             ? this._t("download_mb", {mb: a.download_size_mb})
-            : this._t("unknown")) + (a.size_note ? ` — ${a.size_note}` : ""),
+            : this._t("unknown")) + (a.size_note ? ` — ${esc(a.size_note)}` : ""),
       ],
       [
         this._t("free_disk"),
@@ -576,26 +621,26 @@ class HaAppsPanel extends HTMLElement {
             : this._t("free_mb", {mb: this._status.disk_free_mb})
           : "?",
       ],
-      [this._t("status"), a.installed ? this._t("installed_state", {state: a.state}) : this._t("not_installed")],
+      [this._t("status"), a.installed ? this._t("installed_state", {state: esc(a.state)}) : this._t("not_installed")],
       [this._t("update"), a.update_available ? this._t("available") : "—"],
       [
         this._t("supervisor_apis"),
         a.needs_supervisor?.length
-          ? a.needs_supervisor.join(", ")
+          ? a.needs_supervisor.map(esc).join(", ")
           : this._t("none"),
       ],
-      [this._t("arch"), a.supported ? this._t("supported") : a.unsupported_reason],
+      [this._t("arch"), a.supported ? this._t("supported") : esc(a.unsupported_reason)],
       [
         this._t("website"),
-        a.url ? `<a href="${a.url}" target="_blank" rel="noopener">${a.url}</a>` : "—",
+        a.url ? `<a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.url)}</a>` : "—",
       ],
     ];
     detail.innerHTML = `
       <button id="dback">${this._t("back_to_store")}</button>
       <div class="dhead">
-        ${a.icon ? `<img src="${a.icon}" alt="">` : ""}
-        <div><h2>${a.name}</h2>
-        <div class="ver">v${a.version || "?"} — ${a.description || ""}</div></div>
+        ${a.icon ? `<img src="${esc(safeUrl(a.icon))}" alt="">` : ""}
+        <div><h2>${esc(a.name)}</h2>
+        <div class="ver">v${esc(a.version || "?")} — ${esc(a.description || "")}</div></div>
       </div>
       <div class="dactions">${this._actionButtons(a)}</div>
       <table class="meta">${meta
@@ -603,12 +648,12 @@ class HaAppsPanel extends HTMLElement {
         .join("")}</table>
       ${(a.post_install || []).length
         ? `<div class="notebox">${this._t("todo_after")}<ul>` +
-          a.post_install.map((n) => `<li>${this._note(n)}</li>`).join("") +
+          a.post_install.map((n) => `<li>${esc(this._note(n))}</li>`).join("") +
           `</ul></div>`
         : ""}
       ${portRows.length ? `<h3>${this._t("ports")}</h3><table class="meta"><tr><th>${this._t("container")}</th><th>${this._t("host")}</th><th>${this._t("description")}</th></tr>${portRows.join("")}</table>` : ""}
       ${optRows.length ? `<h3>${this._t("options_defaults")}</h3><table class="meta">${optRows.join("")}</table>` : ""}
-      ${markdown ? `<h3>${this._t("readme")}</h3><div class="md">${this._md(this._firstBlocks(markdown, 2), a.repo, a.dir || a.slug)}</div><details class="fulldocs"><summary>${this._t("full_docs")}</summary><div class="md">${this._md(markdown, a.repo, a.dir || a.slug)}</div></details>` : ""}
+      ${markdown ? `<h3>${this._t("readme")}</h3><div class="md">${this._md(this._firstBlocks(markdown, 2), a.repo, a.dir || a.slug, signed)}</div><details class="fulldocs"><summary>${this._t("full_docs")}</summary><div class="md">${this._md(markdown, a.repo, a.dir || a.slug, signed)}</div></details>` : ""}
       <button id="dback2">${this._t("back_to_store")}</button>`;
     detail.querySelectorAll("#dback,#dback2").forEach((b) =>
       b.addEventListener("click", () => this._showList())
@@ -638,7 +683,7 @@ class HaAppsPanel extends HTMLElement {
       return `<button disabled class="busy"><span class="spin"></span>${this._t("busy")}</button>`;
     const buttons = [];
     if (!a.installed && !a.supported) {
-      return `<span class="badge err">${a.unsupported_reason || this._t("not_supported")}</span>`;
+      return `<span class="badge err">${esc(a.unsupported_reason) || this._t("not_supported")}</span>`;
     }
     if (!a.installed) {
       buttons.push(
@@ -651,15 +696,15 @@ class HaAppsPanel extends HTMLElement {
         buttons.push(`<button data-act="stop">${this._t("stop")}</button>`);
         if (a.webui_port)
           buttons.push(
-            `<a class="btn primary" href="${this._webuiUrl(a)}" ` +
+            `<a class="btn primary" href="${esc(this._webuiUrl(a))}" ` +
             `target="_blank" rel="noopener">${this._t("open_web_ui")}</a>`
           );
         for (const p of a.extra_ports || [])
           buttons.push(
             p === a.webui_port
-              ? `<span class="portnum">${this._t("port_btn", {port: p})}</span>`
-              : `<a class="btn" href="${this._portUrl(p)}" target="_blank" rel="noopener">` +
-                `${this._t("port_btn", {port: p})}</a>`
+              ? `<span class="portnum">${this._t("port_btn", {port: esc(p)})}</span>`
+              : `<a class="btn" href="${esc(this._portUrl(p))}" target="_blank" rel="noopener">` +
+                `${this._t("port_btn", {port: esc(p)})}</a>`
           );
       } else {
         buttons.push(`<button class="primary" data-act="start">${this._t("start")}</button>`);
@@ -710,13 +755,16 @@ class HaAppsPanel extends HTMLElement {
   }
 
   _portUrl(port) {
-    return `http://${this._host()}:${port}/`;
+    return `http://${this._host()}:${parseInt(port, 10) || 0}/`;
   }
 
   _webuiUrl(a) {
-    return a.webui_url
-      ? a.webui_url.replace("[HOST]", this._host())
-      : this._portUrl(a.webui_port);
+    // webui_url comes from the add-on's config template — keep http(s)
+    return safeUrl(
+      a.webui_url
+        ? a.webui_url.replace("[HOST]", this._host())
+        : this._portUrl(a.webui_port)
+    );
   }
 
   _syncFilterMenu() {
@@ -817,15 +865,15 @@ class HaAppsPanel extends HTMLElement {
       buttons.push(`<button data-act="stop">${this._t("stop")}</button>`);
       if (a.webui_port)
         buttons.push(
-          `<a class="btn primary" href="${this._webuiUrl(a)}" ` +
+          `<a class="btn primary" href="${esc(this._webuiUrl(a))}" ` +
           `target="_blank" rel="noopener">${this._t("open_web_ui")}</a>`
         );
       for (const p of a.extra_ports || [])
         buttons.push(
           p === a.webui_port
-            ? `<span class="portnum">${this._t("port_btn", {port: p})}</span>`
-            : `<a class="btn" href="${this._portUrl(p)}" target="_blank" rel="noopener">` +
-              `${this._t("port_btn", {port: p})}</a>`
+            ? `<span class="portnum">${this._t("port_btn", {port: esc(p)})}</span>`
+            : `<a class="btn" href="${esc(this._portUrl(p))}" target="_blank" rel="noopener">` +
+              `${this._t("port_btn", {port: esc(p)})}</a>`
         );
     } else {
       buttons.push(`<button class="primary" data-act="start">${this._t("start")}</button>`);
@@ -860,9 +908,9 @@ class HaAppsPanel extends HTMLElement {
     const card = document.createElement("div");
     card.className = "card" + (a.supported ? "" : " unsupported");
     const badges = [];
-    const tip = (s) => ` title="${s.replace(/"/g, "&quot;")}" data-tip="${s.replace(/"/g, "&quot;")}"`;
+    const tip = (s) => ` title="${esc(s)}" data-tip="${esc(s)}"`;
     badges.push(
-      `<span class="badge repo-${a.repo}"${tip(this._t("tip_repo_" + a.repo) === "tip_repo_" + a.repo ? a.repo : this._t("tip_repo_" + a.repo))}>${a.repo}</span>`
+      `<span class="badge repo-${esc(String(a.repo).replace(/[^\w-]/g, ""))}"${tip(this._t("tip_repo_" + a.repo) === "tip_repo_" + a.repo ? a.repo : this._t("tip_repo_" + a.repo))}>${esc(a.repo)}</span>`
     );
     if (a.installed) {
       const stateTip =
@@ -870,7 +918,7 @@ class HaAppsPanel extends HTMLElement {
           ? this._t("tip_state", {state: a.state})
           : this._t("tip_state_" + a.state);
       badges.push(
-        `<span class="badge ${a.state === "running" ? "ok" : "warn"}"${tip(stateTip)}>${a.state}</span>`
+        `<span class="badge ${a.state === "running" ? "ok" : "warn"}"${tip(stateTip)}>${esc(a.state)}</span>`
       );
       if (a.update_available)
         badges.push(`<span class="badge upd"${tip(this._t("tip_update"))}>${this._t("update_badge")}</span>`);
@@ -881,13 +929,13 @@ class HaAppsPanel extends HTMLElement {
       );
     if (a.needs_supervisor && a.needs_supervisor.length)
       badges.push(
-        `<span class="badge sup"${tip(this._t("sup_badge_title", {keys: a.needs_supervisor.join(", ")}))}>supervisor</span>`
+        `<span class="badge sup"${tip(this._t("sup_badge_title", {keys: a.needs_supervisor.map(esc).join(", ")}))}>supervisor</span>`
       );
     if (!a.supported) {
       const reason = a.unsupported_reason || this._t("not_supported");
       const m = /^cpu lacks (.+)$/.exec(reason);
       badges.push(
-        `<span class="badge err"${tip(m ? this._t("tip_cpu_lacks", {flag: m[1]}) : this._t("tip_unsupported", {reason}))}>${reason}</span>`
+        `<span class="badge err"${tip(m ? this._t("tip_cpu_lacks", {flag: esc(m[1])}) : this._t("tip_unsupported", {reason: esc(reason)}))}>${esc(reason)}</span>`
       );
     }
 
@@ -910,7 +958,7 @@ class HaAppsPanel extends HTMLElement {
           `${this._t("install")}</button>` +
           (a.download_size_mb
             ? `<span class="freedisk${this._diskLow ? " low" : ""}">` +
-              `~${a.download_size_mb} MB</span>`
+              `~${esc(a.download_size_mb)} MB</span>`
             : "")
       );
     } else {
@@ -929,14 +977,14 @@ class HaAppsPanel extends HTMLElement {
     });
     card.innerHTML = `
       <div class="head">
-        ${a.icon ? `<img src="${a.icon}" alt="" onerror="this.style.display='none'">` : '<div class="noicon">🧩</div>'}
+        ${a.icon ? `<img src="${esc(safeUrl(a.icon))}" alt="" onerror="this.style.display='none'">` : '<div class="noicon">🧩</div>'}
         <div class="titles">
-          <div class="name">${a.name}</div>
-          <div class="ver">v${a.version || "?"}</div>
+          <div class="name">${esc(a.name)}</div>
+          <div class="ver">v${esc(a.version || "?")}</div>
         </div>
       </div>
-      <div class="desc">${a.description || ""}</div>
-      <div class="size">${a.image_size ? `💾 ${a.image_size}` : a.download_size_mb ? `💾 ~${a.download_size_mb} MB` : ""}</div>
+      <div class="desc">${esc(a.description || "")}</div>
+      <div class="size">${a.image_size ? `💾 ${esc(a.image_size)}` : a.download_size_mb ? `💾 ~${esc(a.download_size_mb)} MB` : ""}</div>
       <div class="badges">${badges.join(" ")}</div>
       <div class="actions">${buttons.join("")}</div>`;
 

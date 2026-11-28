@@ -84,12 +84,12 @@ def ensure_stub():
     STUB_DATA.mkdir(parents=True, exist_ok=True)
     # fill in the URL the stub uses to reach the real HA API — the LAN
     # egress IP works from bridge-network containers and tracks DHCP
-    token_file = STUB_DATA / "token.json"
-    if token_file.exists():
+    tokens_file = STUB_DATA / "tokens.json"
+    if tokens_file.exists():
         try:
-            data = json.loads(token_file.read_text())
+            data = json.loads(tokens_file.read_text())
             data["ha_url"] = f"http://{host_addr()}:8123"
-            token_file.write_text(json.dumps(data))
+            tokens_file.write_text(json.dumps(data))
         except (OSError, json.JSONDecodeError):
             pass
     p = run(
@@ -495,6 +495,8 @@ def normalize(slug, repo_name, cfg, addon_dir, arch, have_services=None):
         "ports": ports,
         "ports_description": cfg.get("ports_description") or {},
         "host_network": bool(cfg.get("host_network")),
+        "homeassistant_api": bool(cfg.get("homeassistant_api")),
+        "auth_api": bool(cfg.get("auth_api")),
         "installed": False,
         "state": None,
         "post_install": post_install_notes(slug, cfg, needs_sup, webui_port),
@@ -613,6 +615,30 @@ def free_host_port(preferred):
     return preferred
 
 
+def stub_token(slug):
+    """The add-on's secret for the supervisor stub, minted by the
+    integration during install. Placeholder when absent (add-on never
+    declared homeassistant_api/auth_api)."""
+    try:
+        data = json.loads((STUB_DATA / "tokens.json").read_text())
+        tok = data["addons"][slug]["stub_token"]
+        return tok if isinstance(tok, str) and tok else "ha_apps_no_api"
+    except (OSError, json.JSONDecodeError, KeyError):
+        return "ha_apps_no_api"
+
+
+def drop_stub_token(slug):
+    """Remove the add-on's stub identity on local removal — the HA-side
+    refresh token is revoked separately by the integration."""
+    tokens_file = STUB_DATA / "tokens.json"
+    try:
+        data = json.loads(tokens_file.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    if data.get("addons", {}).pop(slug, None) is not None:
+        tokens_file.write_text(json.dumps(data))
+
+
 def build_run_args(addon, slug, extra_ports=()):
     """Translate the normalized add-on spec into docker run arguments."""
     cfg = addon["raw"]
@@ -624,9 +650,11 @@ def build_run_args(addon, slug, extra_ports=()):
         "--label", f"ha_apps.slug={slug}",
         "--label", f"ha_apps.repo={addon['repo']}",
         "-e", f"TZ={os.environ.get('TZ', 'Europe/Berlin')}",
-        # the stub accepts any token; it only has to be non-empty for bashio
-        "-e", "SUPERVISOR_TOKEN=ha_apps_stub",
-        "-e", "HASSIO_TOKEN=ha_apps_stub",
+        # per-add-on stub identity: the stub maps this token to the
+        # add-on's slug + HA token. Add-ons without homeassistant_api/
+        # auth_api get a placeholder that never matches an entry.
+        "-e", f"SUPERVISOR_TOKEN={stub_token(slug)}",
+        "-e", f"HASSIO_TOKEN={stub_token(slug)}",
     ]
     if addon["host_network"]:
         args += ["--network", "host"]
@@ -735,12 +763,15 @@ def build_run_args(addon, slug, extra_ports=()):
         if not options_file.exists():
             options_file.write_text(json.dumps(options))
     # the stub merges this into /addons/self/info (ingress_port, version)
+    # and uses the api flags to gate proxying to the real HA API
     (data_dir / "addon_meta.json").write_text(json.dumps({
         "slug": slug,
         "name": addon["name"],
         "version": addon["version"],
         "ingress_port": addon.get("ingress_port"),
         "webui_port": addon.get("webui_port"),
+        "homeassistant_api": addon.get("homeassistant_api"),
+        "auth_api": addon.get("auth_api"),
     }))
     args.append(addon["image"])
     return args
@@ -1242,6 +1273,7 @@ def cmd_remove(args):
     meta = load_installed()
     meta.pop(args.slug, None)
     save_installed(meta)
+    drop_stub_token(args.slug)
     if args.purge:
         import shutil
         shutil.rmtree(BASE_DIR / "data" / args.slug, ignore_errors=True)

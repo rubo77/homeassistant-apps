@@ -17,7 +17,10 @@ from .http import (
     HaAppsRawView,
     HaAppsReadmeView,
     HaAppsRefreshView,
+    HaAppsSignView,
     HaAppsStatusView,
+    migrate_legacy_token,
+    revoke_all_addon_tokens,
 )
 
 
@@ -35,9 +38,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             HaAppsIconView,
             HaAppsReadmeView,
             HaAppsRawView,
+            HaAppsSignView,
             HaAppsPanelView,
         ):
             hass.http.register_view(view())
+        await migrate_legacy_token(hass)
     frontend.async_register_built_in_panel(
         hass,
         component_name="custom",
@@ -60,7 +65,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Remove the sidebar panel; views stay registered for the process."""
+    """Remove the sidebar panel + add-on API tokens; views stay
+    registered for the process."""
     frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
+    await revoke_all_addon_tokens(hass)
     return True
 
