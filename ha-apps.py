@@ -82,14 +82,15 @@ def ensure_stub():
     """(Re)create the supervisor API stub container if it is missing
     or lacks the token mount."""
     STUB_DATA.mkdir(parents=True, exist_ok=True)
-    # fill in the URL the stub uses to reach the real HA API — the LAN
-    # egress IP works from bridge-network containers and tracks DHCP
+    # drop any stored ha_url: the stub derives its own docker gateway —
+    # a host LAN egress IP goes stale on every wifi/DHCP switch and the
+    # proxy then points at a dead address until the next install
     tokens_file = STUB_DATA / "tokens.json"
     if tokens_file.exists():
         try:
             data = json.loads(tokens_file.read_text())
-            data["ha_url"] = f"http://{host_addr()}:8123"
-            tokens_file.write_text(json.dumps(data))
+            if data.pop("ha_url", None) is not None:
+                tokens_file.write_text(json.dumps(data))
         except (OSError, json.JSONDecodeError):
             pass
     p = run(
@@ -119,7 +120,8 @@ def ensure_stub():
         # per-caller option lookup: stub resolves client IP -> container
         # name -> slug -> /ha_apps_data/<slug>/options.json
         "-v", f"{BASE_DIR / 'data'}:/ha_apps_data:ro",
-        # token + ha_url for proxying /core/api to the real HA
+        # tokens for proxying /core/api to the real HA — the stub
+        # derives the host address from its docker gateway itself
         "-v", f"{STUB_DATA}:/ha_apps_stub:ro",
         STUB_IMAGE, "python", "/stub.py",
     ])
