@@ -34,3 +34,37 @@
   host, --privileged (privileged/full_access), SYS_MODULE cap,
   usb/serial/devicetree/gpio/dri/snd device maps, NET_ADMIN for
   /dev/net/* add-ons
+
+## 26-12-09 — tmpfs /tmp against stale bashio cache (file-explorer crash loop)
+
+- Root cause of the ha_apps_file-explorer crash loop (53 restarts,
+  1.4 GB json.log): bashio caches Supervisor API answers in
+  `/tmp/.bashio` — including the container's own IP from
+  `/addons/self/info`. Without a tmpfs that cache lives in the
+  container's writable layer and survives `docker restart`. After a
+  dockerd restart reassigned the container IP (.2 -> .4), every boot
+  still rendered nginx ingress.conf with `listen 172.18.0.2` from the
+  cache of the very first boot; the bind failed (address not
+  available), s6 tore the container down, restart=unless-stopped
+  looped it. Verified live: cache file dated first install, content
+  the stale IP; fresh query to the stub returns the correct current
+  IP. HAOS never hits this because the Supervisor assigns fixed
+  per-add-on IPs — the cache stays valid there.
+- Fix in `build_run_args`: `--tmpfs /tmp:rw,exec,mode=1777,size=256m`
+  for every app container — the bashio cache now dies with each
+  restart and all Supervisor data is re-queried fresh, independent of
+  IP stability. Generic for all bashio/s6-overlay add-ons.
+- Existing containers keep their poisoned cache until recreated —
+  reinstall or update them through the store (data volumes are
+  unaffected).
+- Which add-ons this affects: every one built on the hassio base
+  images (the whole official + community catalogs) ships bashio, and
+  bashio caches in /tmp regardless. The crash symptom specifically
+  hits add-ons whose nginx ingress binds their own container IP via
+  bashio::app.ip_address — verified by GitHub code search in the
+  community family, e.g. adguard-home, calibre-web, freshrss, grocy,
+  homebox, influxdb, jellyfin, mealie, motioneye, mqtt-explorer,
+  n8n, node-red, nzbget, qbittorrent, stirling-pdf, syncthing,
+  tailscale, actual-budget, audiobookshelf (all use the same
+  init-nginx + bashio::app.ip_address pattern; file-explorer was
+  verified live here).

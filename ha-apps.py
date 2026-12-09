@@ -538,7 +538,7 @@ def _tcp_listeners(pid):
     return out
 
 
-def detect_listen_socket(cname, timeout=20):
+def detect_listen_socket(cname, timeout=20, exclude=()):
     """(port, loopback) the add-on's likely web UI listener, read from
     the host via /proc/<container-pid>/net/tcp — works for images that
     declare no EXPOSE (common for hassio base images). Only wildcard
@@ -547,7 +547,9 @@ def detect_listen_socket(cname, timeout=20):
     sidecar. Docker's embedded DNS (127.0.0.11) is excluded. Prefers
     port 80 on a wildcard bind, else the lowest candidate port — in
     hassio images the ingress front-end tends to sit above the app's
-    own port."""
+    own port. `exclude` drops ports from the candidates (the ingress
+    port itself when looking for the direct server beside it)."""
+    exclude = {int(p) for p in exclude}
     deadline = time.time() + timeout
     prev = set()
     while time.time() < deadline:
@@ -560,6 +562,8 @@ def detect_listen_socket(cname, timeout=20):
         if pid and pid != "0":
             for port, bind in _tcp_listeners(pid):
                 if bind == "127.0.0.11":  # docker embedded DNS resolver
+                    continue
+                if port in exclude:
                     continue
                 cand.add((port, bind == "127.0.0.1"))
         # only sockets that persist across two polls count — crash-looping
@@ -657,6 +661,14 @@ def build_run_args(addon, slug, extra_ports=()):
         # auth_api get a placeholder that never matches an entry.
         "-e", f"SUPERVISOR_TOKEN={stub_token(slug)}",
         "-e", f"HASSIO_TOKEN={stub_token(slug)}",
+        # bashio caches API answers in /tmp/.bashio — including its own
+        # container IP. Without a tmpfs the cache lives in the writable
+        # container layer and survives restarts, so once docker reassigns
+        # the IP every boot generates config for the stale address
+        # (observed: ingress nginx bind failure, crash loop). A tmpfs
+        # drops the cache on every restart. HAOS never hits this because
+        # the Supervisor hands out fixed per-add-on IPs.
+        "--tmpfs", "/tmp:rw,exec,mode=1777,size=256m",
     ]
     if addon["host_network"]:
         args += ["--network", "host"]
@@ -1099,13 +1111,22 @@ def cmd_install(args):
     webui_target = None
     fwd = None
     extra_publish = list(extra_ports)
+    ingress_port = addon.get("ingress_port")
     if (
         addon["raw"].get("ingress")
-        and not addon.get("ingress_port")
-        and not addon.get("webui_port")
+        and addon.get("webui") == "ingress"
         and not addon["host_network"]
     ):
-        detected = detect_listen_socket(cname)
+        # two cases: ingress-only add-ons declare no port at all, so the
+        # web UI listener can only be learned once the app is up. With a
+        # declared ingress port the front-end is still probed for a
+        # direct server beside it: ingress servers of hardened add-ons
+        # ACL traffic to the HAOS supervisor IP (172.30.32.2), which
+        # does not exist here — publishing the ingress port alone leaves
+        # the app answering 403 on everything (file-explorer).
+        detected = detect_listen_socket(
+            cname, exclude=[ingress_port] if ingress_port else ()
+        )
         if detected:
             cport, loopback = detected
             host_port = free_host_port(cport)
@@ -1130,8 +1151,8 @@ def cmd_install(args):
                 fwd = {"fwd_port": fwd_port, "target_port": cport}
             else:
                 print(
-                    f"[ha-apps] no ingress here — republishing web UI "
-                    f"on port {host_port} (container port {cport})"
+                    f"[ha-apps] publishing web UI on port {host_port} "
+                    f"(container port {cport})"
                 )
                 extra_ports.append(f"{host_port}:{cport}")
                 run([DOCKER, "rm", "-f", cname], capture=True)
@@ -1140,18 +1161,20 @@ def cmd_install(args):
                 )
                 run(run_args)
                 webui_target = cport
-        else:
+        elif not ingress_port:
             print(
                 "[ha-apps] WARNING: ingress-only add-on and no listening "
                 "port detected — web UI may be unreachable",
                 file=sys.stderr,
             )
     # host-side port the web UI actually answers on (may differ from the
-    # container port when `preferred` was already taken)
+    # container port when `preferred` was already taken). A detected
+    # direct listener wins over the ingress port: ingress servers of
+    # hardened add-ons ACL everything that is not the HAOS supervisor.
     published_webui = (
-        addon.get("webui_port")
+        host_port
+        or addon.get("webui_port")
         or addon.get("ingress_port")
-        or host_port
     )
     meta = load_installed()
     meta[args.slug] = {
