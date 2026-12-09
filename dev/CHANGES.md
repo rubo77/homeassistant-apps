@@ -85,3 +85,29 @@
   a generated note that the app has its own login separate from the HA
   account, naming the default password and how to change it;
   file-explorer additionally documents the fixed 'admin' username.
+
+## 26-12-09 — fresh post-install notes + high-port publishing
+
+- post_install notes were snapshotted into installed.json at install
+  time, so notes introduced later (the own-login hint) never appeared
+  on already-installed apps. enrich() now recomputes them from the
+  live catalog config on every scan; only the published port still
+  comes from the metadata because it is only known at install time.
+- The generic password note is skipped for slugs whose static
+  POST_INSTALL_NOTES entry already documents credentials (file-explorer
+  listed both). Panel note localization (en/de) with params; param
+  substitution now replaces all occurrences (split/join), not one.
+- file-explorer note now says where the password lives: the app resets
+  it from the option on every boot, so it must be changed in the
+  Options form on the detail page or with
+  'ha-apps config file-explorer password=<new>' (stored in
+  /var/lib/ha_apps/data/file-explorer/options.json) — changing it
+  inside the FileBrowser UI does not survive a restart.
+- publish_host_port(): privileged container ports (<1024) no longer
+  publish as the same host port. A :80 publish is invisible in browser
+  chrome (default port stripped — the link showed no port locally and
+  a confusing truncated one through the remote proxy), privileged and
+  collision-prone. They now map deterministically to 8000+port with
+  the free-port scan resolving collisions (80 -> 8080, else 8081...).
+  High container ports keep their number. Applies to fresh installs;
+  existing containers keep their publish until reinstalled.

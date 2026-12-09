@@ -356,9 +356,13 @@ POST_INSTALL_NOTES = {
     ],
     "file-explorer": [
         "Log in with username 'admin' and the password from the "
-        "'password' option (default 'haappsdemo') — this is the app's "
-        "own account, not your Home Assistant user. Change it on the "
-        "app's detail page after first login",
+        "'password' option (default 'haappsdemo') - this is the app's "
+        "own account, not your Home Assistant user. The app resets the "
+        "password to the option value on every start, so changing it "
+        "inside the app does not survive a restart. Change it in the "
+        "Options section on this page or with "
+        "'ha-apps config file-explorer password=<new>' on the server "
+        "(stored in /var/lib/ha_apps/data/file-explorer/options.json)",
     ],
 }
 
@@ -633,6 +637,17 @@ def _start_forwarder(cname, slug, fwd_port, target_port):
         f"TCP-LISTEN:{fwd_port},fork,reuseaddr",
         f"TCP:127.0.0.1:{target_port}",
     ])
+
+
+def publish_host_port(cport):
+    """Host-side port for publishing a container web listener. High
+    container ports keep their number; privileged ports (<1024) move
+    into the 8000s - publishing :80 means the browser strips the port
+    from every link display (invisible, looks broken), the bind is
+    privileged on the host and the number collides with any real web
+    server. Deterministic mapping keeps the port documentable; the
+    free-port scan still resolves collisions upward."""
+    return free_host_port(cport if cport >= 1024 else 8000 + cport)
 
 
 def free_host_port(preferred):
@@ -1195,7 +1210,7 @@ def cmd_install(args):
         )
         if detected:
             cport, loopback = detected
-            host_port = free_host_port(cport)
+            host_port = publish_host_port(cport)
             if loopback:
                 # a published port only reaches wildcard binds — for a
                 # 127.0.0.1-bound app a socat sidecar in the same netns
