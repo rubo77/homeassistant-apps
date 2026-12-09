@@ -51,6 +51,13 @@ const PANEL_I18N = {
     "host": "Host",
     "description": "Description",
     "options_defaults": "Options (defaults)",
+    "options_edit": "Options (live — saved into the running app, restarts it)",
+    "save_options": "Save + restart",
+    "options_saving": "saving + restarting …",
+    "options_saved": "Saved — the app restarts with the new options.",
+    "options_failed": "Saving failed: {msg}",
+    "options_none": "no editable options",
+    "options_load_failed": "(options could not be loaded)",
     "readme": "Documentation",
     "full_docs": "Full documentation",
     "installed_state": "installed ({state})",
@@ -171,6 +178,13 @@ const PANEL_I18N = {
     "host": "Host",
     "description": "Beschreibung",
     "options_defaults": "Optionen (Defaults)",
+    "options_edit": "Optionen (live — wird in die laufende App gespeichert, startet sie neu)",
+    "save_options": "Speichern + Neustart",
+    "options_saving": "speichern + neustarten …",
+    "options_saved": "Gespeichert — die App startet mit den neuen Optionen.",
+    "options_failed": "Speichern fehlgeschlagen: {msg}",
+    "options_none": "keine editierbaren Optionen",
+    "options_load_failed": "(Optionen konnten nicht geladen werden)",
     "readme": "Dokumentation",
     "full_docs": "Vollständige Doku",
     "installed_state": "installiert ({state})",
@@ -652,6 +666,7 @@ class HaAppsPanel extends HTMLElement {
           `</ul></div>`
         : ""}
       ${portRows.length ? `<h3>${this._t("ports")}</h3><table class="meta"><tr><th>${this._t("container")}</th><th>${this._t("host")}</th><th>${this._t("description")}</th></tr>${portRows.join("")}</table>` : ""}
+      <div id="optedit"></div>
       ${optRows.length ? `<h3>${this._t("options_defaults")}</h3><table class="meta">${optRows.join("")}</table>` : ""}
       ${markdown ? `<h3>${this._t("readme")}</h3><div class="md">${this._md(this._firstBlocks(markdown, 2), a.repo, a.dir || a.slug, signed)}</div><details class="fulldocs"><summary>${this._t("full_docs")}</summary><div class="md">${this._md(markdown, a.repo, a.dir || a.slug, signed)}</div></details>` : ""}
       <button id="dback2">${this._t("back_to_store")}</button>`;
@@ -659,6 +674,82 @@ class HaAppsPanel extends HTMLElement {
       b.addEventListener("click", () => this._showList())
     );
     this._wireDetailActions(detail, a);
+    if (a.installed) this._optionsEditor(detail, a);
+  }
+
+  _schemaType(spec) {
+    /* addon schema entries: 'password?', 'bool', 'list(a|b)?', 'str' ... */
+    if (typeof spec !== "string") return null;
+    const optional = spec.endsWith("?");
+    const s = optional ? spec.slice(0, -1) : spec;
+    const m = s.match(/^list\((.+)\)$/);
+    if (m) return {type: "list", choices: m[1].split("|"), optional};
+    return {type: s, optional};
+  }
+
+  async _optionsEditor(detail, a) {
+    /* live editor for the running app's options; writes restart the
+       container because add-ons only read options.json at boot */
+    const box = detail.querySelector("#optedit");
+    if (!box) return;
+    const fields = Object.entries(a.schema || {})
+      .map(([k, spec]) => [k, this._schemaType(spec)])
+      .filter(([, t]) => t);
+    if (!fields.length) return;
+    const res = await this._api("GET", `addon/${a.slug}/options`).catch(() => null);
+    if (!res || res.error) {
+      box.innerHTML = `<h3>${this._t("options_edit")}</h3><p>${this._t("options_load_failed")}</p>`;
+      return;
+    }
+    const cur = res.options || {};
+    const rows = fields.map(([k, t]) => {
+      const v = cur[k];
+      let input;
+      if (t.type === "bool") {
+        input = `<input type="checkbox" data-key="${esc(k)}" data-type="bool"${v ? " checked" : ""}>`;
+      } else if (t.type === "list") {
+        const opts = (t.optional ? ["<option value=''></option>"] : [])  // nosec — static html
+          .concat(t.choices.map((c) =>
+            `<option value="${esc(c)}"${String(v) === c ? " selected" : ""}>${esc(c)}</option>`));
+        input = `<select data-key="${esc(k)}" data-type="list">${opts.join("")}</select>`;
+      } else if (t.type === "int" || t.type === "float" || t.type === "port") {
+        input = `<input type="number" data-key="${esc(k)}" data-type="${t.type}" value="${esc(v ?? "")}">`;
+      } else {
+        const it = t.type === "password" ? "password" : "text";
+        input = `<input type="${it}" data-key="${esc(k)}" data-type="str" value="${esc(v ?? "")}">`;
+      }
+      return `<tr><th>${esc(k)}${t.optional ? "" : " *"}</th><td>${input}</td></tr>`;
+    });
+    box.innerHTML = `<h3>${this._t("options_edit")}</h3>` +
+      `<table class="meta optedit">${rows.join("")}</table>` +
+      `<button class="actbtn" id="optsave">${this._t("save_options")}</button>` +
+      `<span id="optmsg" class="optmsg"></span>`;
+    box.querySelector("#optsave").addEventListener("click", async () => {
+      const msg = box.querySelector("#optmsg");
+      const changed = {};
+      box.querySelectorAll("[data-key]").forEach((el) => {
+        const key = el.dataset.key;
+        let val;
+        if (el.dataset.type === "bool") val = el.checked;
+        else if (el.dataset.type === "int" || el.dataset.type === "port")
+          val = el.value === "" ? "" : Number(el.value);
+        else if (el.dataset.type === "float")
+          val = el.value === "" ? "" : parseFloat(el.value);
+        else val = el.value;
+        if (val === "") return;  // empty means: keep default/missing
+        if (cur[key] !== val) changed[key] = val;
+      });
+      if (!Object.keys(changed).length) {
+        msg.textContent = this._t("options_none");
+        return;
+      }
+      msg.textContent = this._t("options_saving");
+      const out = await this._api("POST", `addon/${a.slug}/options`, {options: changed})
+        .catch((err) => ({error: err?.message || String(err)}));
+      msg.textContent = out && out.ok
+        ? this._t("options_saved")
+        : this._t("options_failed", {msg: (out && (out.error || out.output)) || "?"});
+    });
   }
 
   _wireDetailActions(detail, a) {
@@ -1013,6 +1104,8 @@ class HaAppsPanel extends HTMLElement {
       h1 { font-size:22px; margin:0; flex:0 0 auto; }
       input[type=search] { flex:1; min-width:180px; padding:8px 12px; border-radius:8px; border:1px solid #555; background:var(--card-background-color,#1c1c1c); color:inherit; font-size:14px; }
       select { padding:8px; border-radius:8px; border:1px solid #555; background:var(--card-background-color,#1c1c1c); color:inherit; }
+      .optedit input[type=text], .optedit input[type=password], .optedit input[type=number] { padding:6px 10px; border-radius:8px; border:1px solid #555; background:var(--card-background-color,#1c1c1c); color:inherit; width:min(320px,100%); }
+      .optmsg { margin-left:10px; opacity:.85; }
       #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:14px; }
       .card { background:var(--card-background-color,#1e1e1e); border:1px solid #333; border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:8px; }
       .card.unsupported { opacity:.55; }

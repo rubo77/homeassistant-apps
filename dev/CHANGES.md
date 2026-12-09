@@ -68,3 +68,20 @@
   tailscale, actual-budget, audiobookshelf (all use the same
   init-nginx + bashio::app.ip_address pattern; file-explorer was
   verified live here).
+
+## 26-12-09 — live options editor + own-login post-install notes
+
+- `ha-apps config <slug>`: reads options.json; with `--option key=value`
+  merges values and restarts the container (add-ons only read options
+  at boot). Shared `_coerce_value` bool/int coercion with install.
+- Panel detail page of installed add-ons: editable live form generated
+  from the config.yaml schema (bool -> checkbox, list(x|y) -> select,
+  int/float/port -> number, password/str -> text), save posts only
+  changed scalars to the new endpoint. Empty fields are left untouched
+  (schema defaults apply).
+- `GET/POST /api/ha_apps/addon/{slug}/options` (admin only) — POST
+  validates keys and shells the scalars out to `ha-apps config`.
+- post_install_notes: add-ons with a `password`-type schema field get
+  a generated note that the app has its own login separate from the HA
+  account, naming the default password and how to change it;
+  file-explorer additionally documents the fixed 'admin' username.

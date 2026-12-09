@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 
@@ -321,6 +322,66 @@ class HaAppsInfoView(HomeAssistantView):
         addon = json.loads(out)
         _sign_icons(request.app["hass"], [addon])
         return web.json_response(addon)
+
+
+class HaAppsOptionsView(HomeAssistantView):
+    """GET/POST /api/ha_apps/addon/{slug}/options — read/update the
+    running add-on's options. Writes go through the CLI config command,
+    which restarts the container because add-ons only read options.json
+    at boot."""
+
+    url = "/api/ha_apps/addon/{slug}/options"
+    name = "api:ha_apps:options"
+
+    async def get(self, request: web.Request, slug: str) -> web.Response:
+        if not _is_admin(request):
+            return _forbidden()
+        rc, out, err = await _run_cli(
+            request.app["hass"], LIST_TIMEOUT, "config", slug
+        )
+        if rc != 0:
+            return web.json_response(
+                {"error": err.strip() or out.strip() or f"rc={rc}"},
+                status=HTTPStatus.NOT_FOUND,
+            )
+        try:
+            options = json.loads(out)
+        except json.JSONDecodeError:
+            options = {}
+        return web.json_response({"options": options})
+
+    async def post(self, request: web.Request, slug: str) -> web.Response:
+        if not _is_admin(request):
+            return _forbidden()
+        body = await request.json()
+        options = body.get("options")
+        if not isinstance(options, dict) or not options:
+            return web.json_response(
+                {"error": "non-empty 'options' object required"},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+        cli_args = ["config", slug]
+        for key, value in options.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(key)):
+                return web.json_response(
+                    {"error": f"bad option key {key!r}"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+            if value is None or isinstance(value, (list, dict)):
+                continue  # scalars only — lists stay at their default
+            cli_args += ["--option", f"{key}={value}"]
+        if len(cli_args) == 2:
+            return web.json_response(
+                {"error": "no scalar option values given"},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+        rc, out, err = await _run_cli(
+            request.app["hass"], ACTION_TIMEOUT, *cli_args
+        )
+        return web.json_response(
+            {"ok": rc == 0, "output": (out + err).strip()},
+            status=HTTPStatus.OK if rc == 0 else HTTPStatus.INTERNAL_SERVER_ERROR,
+        )
 
 
 class HaAppsActionView(HomeAssistantView):

@@ -354,12 +354,36 @@ POST_INSTALL_NOTES = {
         "In HA: Settings → Devices & services → + Add integration → \"ESPHome\" — enter the add-on dashboard address and port",
         "Devices must be added via DHCP or manual discovery; automatic add-on discovery is absent",
     ],
+    "file-explorer": [
+        "Log in with username 'admin' and the password from the "
+        "'password' option (default 'haappsdemo') — this is the app's "
+        "own account, not your Home Assistant user. Change it on the "
+        "app's detail page after first login",
+    ],
 }
 
 
 def post_install_notes(slug, cfg, needs_sup, webui_port=None):
     """User-facing checklist of manual steps needed after install."""
     notes = list(POST_INSTALL_NOTES.get(slug, []))
+    schema = cfg.get("schema") or {}
+    pw_fields = [
+        k for k, v in schema.items() if str(v).startswith("password")
+    ]
+    if pw_fields:
+        field = pw_fields[0]
+        default_pw = (cfg.get("options") or {}).get(field)
+        text = (
+            "This app has its own login, independent of your Home "
+            f"Assistant account — the password is the '{field}' option"
+        )
+        if default_pw:
+            text += f" (default: '{default_pw}')"
+        text += (
+            ". Change it in the store on the app's detail page or with "
+            f"'ha-apps config {slug} {field}=<new>'"
+        )
+        notes.append({"key": "pi_own_login", "text": text})
     if "discovery" in needs_sup and slug not in POST_INSTALL_NOTES and slug not in SPECIAL_INSTALLERS:
         notes.append(
             {
@@ -1029,6 +1053,36 @@ def disk_free_bytes():
     return shutil.disk_usage(BASE_DIR).free
 
 
+def _coerce_value(value):
+    """bool/int coercion for key=value CLI input, else plain string."""
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    if value.lstrip("-").isdigit():
+        return int(value)
+    return value
+
+
+def cmd_config(args):
+    """Read or update a running add-on's options; writes restart the
+    container because add-ons only read options.json at boot."""
+    opt_file = BASE_DIR / "data" / args.slug / "options.json"
+    if not opt_file.exists():
+        sys.exit(f"ha-apps: {args.slug} has no options — is it installed?")
+    opts = json.loads(opt_file.read_text())
+    if not args.option:
+        print(json.dumps(opts, indent=2, sort_keys=True))
+        return
+    for kv in args.option:
+        key, sep, value = kv.partition("=")
+        if not sep:
+            sys.exit(f"ha-apps: expected key=value, got {kv!r}")
+        opts[key] = _coerce_value(value)
+    opt_file.write_text(json.dumps(opts))
+    cname = container_name(args.slug)
+    run([DOCKER, "restart", cname], check=False, capture=True)
+    print(f"[ha-apps] {args.slug} options updated, container restarted")
+
+
 def cmd_install(args):
     addon = find_addon(args.slug)
     if not addon["supported"]:
@@ -1088,11 +1142,7 @@ def cmd_install(args):
             opts = dict(addon["raw"].get("options") or {})
         for kv in args.option:
             key, _, value = kv.partition("=")
-            if value.lower() in ("true", "false"):
-                value = value.lower() == "true"
-            elif value.lstrip("-").isdigit():
-                value = int(value)
-            opts[key] = value
+            opts[key] = _coerce_value(value)
         opt_file.write_text(json.dumps(opts))
     cname = container_name(args.slug)
     run([DOCKER, "rm", "-f", cname], check=False, capture=True)
@@ -1400,6 +1450,7 @@ def main():
         ("start", "start an installed add-on"),
         ("stop", "stop an installed add-on"),
         ("update", "pull latest image + recreate container"),
+        ("config", "read/update a running add-on's options"),
         ("logs", "show container logs"),
         ("status", "disk/catalog/install state summary"),
         ("doctor", "show environment diagnostics"),
@@ -1424,13 +1475,14 @@ def main():
         "start": cmd_start_stop,
         "stop": cmd_start_stop,
         "update": cmd_update,
+        "config": cmd_config,
         "logs": cmd_logs,
         "status": cmd_status,
         "doctor": cmd_doctor,
     }
     handler = handlers[args.command]
     if args.command in ("info", "install", "remove", "start", "stop",
-                        "update", "logs") and not args.slug:
+                        "update", "config", "logs") and not args.slug:
         sys.exit(f"ha-apps: {args.command} needs a slug")
     handler(args)
 
