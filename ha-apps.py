@@ -370,7 +370,9 @@ def post_install_notes(slug, cfg, needs_sup, webui_port=None):
     pw_fields = [
         k for k, v in schema.items() if str(v).startswith("password")
     ]
-    if pw_fields:
+    # slugs with their own POST_INSTALL_NOTES entry already document
+    # their credentials there
+    if pw_fields and slug not in POST_INSTALL_NOTES:
         field = pw_fields[0]
         default_pw = (cfg.get("options") or {}).get(field)
         text = (
@@ -383,7 +385,13 @@ def post_install_notes(slug, cfg, needs_sup, webui_port=None):
             ". Change it in the store on the app's detail page or with "
             f"'ha-apps config {slug} {field}=<new>'"
         )
-        notes.append({"key": "pi_own_login", "text": text})
+        notes.append(
+            {
+                "key": "pi_own_login" if default_pw else "pi_own_login_nodefault",
+                "params": {"field": field, "default": default_pw or "", "slug": slug},
+                "text": text,
+            }
+        )
     if "discovery" in needs_sup and slug not in POST_INSTALL_NOTES and slug not in SPECIAL_INSTALLERS:
         notes.append(
             {
@@ -965,8 +973,16 @@ def enrich(addons):
             addon["webui_target"] = meta.get("webui_target")
             addon["fwd"] = meta.get("fwd")
             addon["extra_ports"] = meta.get("extra_ports", [])
-            if meta.get("post_install"):
-                addon["post_install"] = meta["post_install"]
+            # Notes are recomputed fresh on every scan (not the frozen
+            # install-time snapshot in meta) so store improvements reach
+            # already-installed apps; only the published port is taken
+            # from meta since it is only known at install time.
+            addon["post_install"] = post_install_notes(
+                slug,
+                addon["raw"],
+                addon.get("needs_supervisor") or [],
+                meta.get("webui_port") or addon.get("webui_port"),
+            )
             if meta.get("image") in sizes:
                 addon["image_size"] = sizes[meta["image"]]
             update_avail = (

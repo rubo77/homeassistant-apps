@@ -33,6 +33,8 @@ const PANEL_I18N = {
     "pi_discovery": "This app would normally register itself with Home Assistant automatically — that does not work here. Add it yourself afterwards: Settings → Devices & services → + Add integration, using this machine's IP address and the shown port.",
     "pi_no_ingress": "The web UI does not run embedded (no ingress) — open it directly on the mapped port in your browser.",
     "pi_no_ingress_port": "This app has its own web page — it does not appear inside Home Assistant. Open it in your browser on this machine, port {port} (or click the Web UI button).",
+    "pi_own_login": "This app has its own login, independent of your Home Assistant account - the password is the '{field}' option (default: '{default}'). Change it below on this page or with 'ha-apps config {slug} {field}=<new>'.",
+    "pi_own_login_nodefault": "This app has its own login, independent of your Home Assistant account - the password is the '{field}' option. Change it below on this page or with 'ha-apps config {slug} {field}=<new>'.",
     "pi_ingress_autopublish": "This app has its own web page — it does not appear inside Home Assistant. The store makes it reachable automatically during install — afterwards just click the Web UI button.",
     "loading_details": "Loading details …",
     "details_failed": "Details could not be loaded: {msg}",
@@ -160,6 +162,8 @@ const PANEL_I18N = {
     "pi_discovery": "Diese App würde sich normalerweise automatisch bei Home Assistant anmelden — das geht hier nicht. Danach selbst einrichten: Einstellungen → Geräte & Dienste → + Integration hinzufügen, mit der IP dieses Rechners und dem angezeigten Port.",
     "pi_no_ingress": "Die Weboberfläche läuft nicht eingebettet (kein Ingress) — im Browser direkt über den gemappten Port öffnen.",
     "pi_no_ingress_port": "Diese App hat eine eigene Webseite — sie erscheint nicht direkt in Home Assistant. Im Browser auf diesem Rechner über Port {port} öffnen (oder auf den Web-UI-Button klicken).",
+    "pi_own_login": "Diese App hat ein eigenes Login, unabhängig vom Home-Assistant-Konto - das Passwort ist die Option '{field}' (Standard: '{default}'). Ändere es unten auf dieser Seite oder mit 'ha-apps config {slug} {field}=<neu>'.",
+    "pi_own_login_nodefault": "Diese App hat ein eigenes Login, unabhängig vom Home-Assistant-Konto - das Passwort ist die Option '{field}'. Ändere es unten auf dieser Seite oder mit 'ha-apps config {slug} {field}=<neu>'.",
     "pi_ingress_autopublish": "Diese App hat eine eigene Webseite — sie erscheint nicht direkt in Home Assistant. Der Store macht sie beim Installieren automatisch erreichbar — danach einfach auf den Web-UI-Button klicken.",
     "loading_details": "Lade Details …",
     "details_failed": "Details konnten nicht geladen werden: {msg}",
@@ -357,7 +361,7 @@ class HaAppsPanel extends HTMLElement {
     let out = (PANEL_I18N[lang] && PANEL_I18N[lang][key]) || PANEL_I18N.en[key] || key;
     if (params)
       for (const [k, val] of Object.entries(params))
-        out = out.replace("{" + k + "}", val);
+        out = out.split("{" + k + "}").join(val);
     return out;
   }
 
