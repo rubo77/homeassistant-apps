@@ -111,3 +111,34 @@
   the free-port scan resolving collisions (80 -> 8080, else 8081...).
   High container ports keep their number. Applies to fresh installs;
   existing containers keep their publish until reinstalled.
+
+## 26-12-10 — volume map: local_apps/all_app_configs container paths
+
+- file-explorer login failed with 401 even though the password hash in
+  the database matched. Root cause chain: the add-on's boot-time user
+  maintenance runs files.MakeUserDirs over the user's source scopes,
+  which include /local_apps and /app_configs. VOLUME_MAP mounted those
+  types at the wrong container paths (/addons and /addon_configs), so
+  the dirs were missing, the update errored out before persisting, and
+  the auth flow was left comparing against a plaintext password in
+  memory (bcrypt "hashedPassword is not the hash of the given
+  password"). HAOS mounts local_apps at /local_apps and
+  all_app_configs at /app_configs — the map now matches.
+- Debugging trap: filebrowser quantum does NOT take the login
+  credentials in a JSON body. It reads the username from the URL query
+  and the password from the url-encoded X-Password header, so testing
+  with -d '{"username":...}' always yields 401 regardless of backend
+  health. Correct probe:
+  curl -X POST "http://host:8081/api/auth/login?username=admin" \
+    -H "X-Password: <pw>"
+- Recovery when the database has a broken user: stop the container,
+  run the CLI in a throwaway container with the config copied out of
+  the live one first (the init scripts generate it at boot, it is not
+  in the image):
+  docker cp <cname>:/etc/filebrowser/config.yaml /tmp/fb-config.yaml
+  docker run --rm --entrypoint="" \
+    -v /var/lib/ha_apps/data/file-explorer:/data \
+    -v /tmp/fb-config.yaml:/etc/filebrowser/config.yaml:ro \
+    ghcr.io/hassio-addons/file-explorer:0.1.0 \
+    filebrowser set -u admin,<pw> -a -c /etc/filebrowser/config.yaml
+  (note the comma syntax: -u username,password)

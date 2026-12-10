@@ -144,9 +144,13 @@ VOLUME_MAP = {
     "share": lambda slug: (str(BASE_DIR / "share"), "/share"),
     "ssl": lambda slug: (str(BASE_DIR / "ssl"), "/ssl"),
     "addons": lambda slug: (str(BASE_DIR / "addons"), "/addons"),
-    "local_apps": lambda slug: (str(BASE_DIR / "addons"), "/addons"),
+    # HAOS mounts the local add-ons dir at /local_apps and all add-on
+    # configs at /app_configs inside the container - getting these wrong
+    # breaks add-ons that index them (file-explorer's boot-time user
+    # update failed in MakeUserDirs, leaving auth broken)
+    "local_apps": lambda slug: (str(BASE_DIR / "addons"), "/local_apps"),
     "all_app_configs": lambda slug: (str(BASE_DIR / "data"),
-                                     "/addon_configs"),
+                                     "/app_configs"),
     "media": lambda slug: (str(BASE_DIR / "media"), "/media"),
     "backup": lambda slug: (str(BASE_DIR / "backup"), "/backup"),
 }
