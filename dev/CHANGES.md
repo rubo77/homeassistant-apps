@@ -142,3 +142,32 @@
     ghcr.io/hassio-addons/file-explorer:0.1.0 \
     filebrowser set -u admin,<pw> -a -c /etc/filebrowser/config.yaml
   (note the comma syntax: -u username,password)
+
+## 12.12.2026 — direct-UI publish rewrite + file-explorer verified
+
+- scan never resolves webui_port from ingress_port anymore. Ingress
+  answers 403 for everything here (nginx ACLs to the nonexistent HAOS
+  supervisor IP), so the Web-UI button linked to a dead page. Order
+  now: direct [PORT:x] template first; ingress-only add-ons fall back
+  to the first declared container port — upstream leaves those null
+  ("not required for Ingress"), but in this architecture the direct
+  port is the ONLY working path.
+- install publishes the direct UI port statically before first start
+  via publish_host_port remap, travelling in extra_ports so
+  meta.extra_publish reproduces it on update. The post-boot socket
+  detection is now only the fallback for add-ons with no declared
+  ports at all — it lost the race against slow s6-overlay boots
+  (file-explorer ended up with ONLY 1337 published, no direct UI).
+- build_run_args dedupes its legacy webui publish against extra_ports
+  targets so update-time replay never double-publishes.
+- file-explorer login verified end-to-end: admin/haappsdemo → 200 JWT
+  on http://nebelhaufen:8081/. Tagged verified in SPECIAL_INSTALLERS.
+- password note now shows the correct CLI syntax: `ha-apps config
+  file-explorer --option password=<new>` — a bare positional
+  `password=xy` is NOT accepted (argparse error, easy to miss in
+  compound shell commands).
+- open observation: file-explorer's options.json lost its password key
+  between 10.12 and 12.12 (content was exactly upstream defaults).
+  Neither CLI nor API merge-delete keys — suspect a remove+purge or
+  manual intervention. Operational rule: after any reinstall check
+  the password option.

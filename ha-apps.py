@@ -296,6 +296,13 @@ def cpu_has_flag(flag):
 # HA-side integration that ha_apps wires up automatically after the
 # container is up (wyoming config flow with host/port)
 SPECIAL_INSTALLERS = {
+    "file-explorer": {
+        "auto": [
+            "The direct web UI port is published automatically - use "
+            "the Web UI button. The ingress port only answers 403 in "
+            "this architecture (no HAOS supervisor).",
+        ],
+    },
     "sqlite-web": {
         "auto": [
             "The store detects the web UI port and publishes it "
@@ -365,7 +372,7 @@ POST_INSTALL_NOTES = {
         "password to the option value on every start, so changing it "
         "inside the app does not survive a restart. Change it in the "
         "Options section on this page or with "
-        "'ha-apps config file-explorer password=<new>' on the server "
+        "'ha-apps config file-explorer --option password=<new>' on the server "
         "(stored in /var/lib/ha_apps/data/file-explorer/options.json)",
     ],
 }
@@ -495,12 +502,15 @@ def normalize(slug, repo_name, cfg, addon_dir, arch, have_services=None):
         # template itself carries no tag
         if ":" not in image_resolved.rsplit("/", 1)[-1] and version:
             image_resolved += f":{version}"
+    # webui_port is the CONTAINER-side port of the direct web UI. Never
+    # the ingress port: ingress servers of hardened add-ons ACL traffic
+    # to the HAOS supervisor IP, which does not exist here — everything
+    # ingress answers 403 (file-explorer), so an ingress link is always
+    # a broken link in this architecture.
     webui_port = None
     ports = cfg.get("ports") or {}
     webui = cfg.get("webui")
-    if cfg.get("ingress_port"):
-        webui_port = int(cfg["ingress_port"])
-    elif webui and "[PORT:" in webui:
+    if webui and "[PORT:" in webui:
         container_port = webui.split("[PORT:")[1].split("]")[0]
         host_port = ports.get(f"{container_port}/tcp") or ports.get(
             f"{container_port}/udp"
@@ -509,6 +519,15 @@ def normalize(slug, repo_name, cfg, addon_dir, arch, have_services=None):
             webui_port = int(host_port)
         else:
             webui_port = int(container_port) if container_port.isdigit() else None
+    elif not webui and cfg.get("ingress") and ports:
+        # ingress-only add-on: upstream leaves the direct ports null
+        # ("not required for Ingress") because HAOS prefers the ingress
+        # path. Here the direct port is the ONLY working path, so the
+        # first declared port is the web UI candidate even though the
+        # config disables it.
+        first = next(iter(ports))
+        cp = first.split("/")[0]
+        webui_port = int(cp) if cp.isdigit() else None
     needs_sup = [k for k in SUPERVISOR_KEYS if cfg.get(k)]
     icon = None
     for cand in ("icon.png", "logo.png"):
@@ -742,8 +761,15 @@ def build_run_args(addon, slug, extra_ports=()):
             # the container-side target differs from the host port when
             # a socat sidecar terminates the publish inside the netns
             target = addon.get("webui_target") or webui_port
-            args += ["-p", f"{webui_port}:{target}/tcp"]
-            published[str(webui_port)] = int(webui_port)
+            # the static/detection publishes travel in extra_ports (and
+            # are replayed from meta.extra_publish on update) — never
+            # publish the same container port twice or docker run fails
+            extra_targets = {
+                pub.split(":")[-1].split("/")[0] for pub in extra_ports
+            }
+            if str(target) not in extra_targets:
+                args += ["-p", f"{webui_port}:{target}/tcp"]
+                published[str(webui_port)] = int(webui_port)
         for pub in extra_ports:
             # either host:container or bind_ip:host:container
             parts = pub.split(":")
@@ -1183,6 +1209,37 @@ def cmd_install(args):
     run([DOCKER, "rm", "-f", cname], check=False, capture=True)
     special = SPECIAL_INSTALLERS.get(args.slug) or {}
     extra_ports = list(args.publish or []) + list(special.get("publish") or [])
+    # Static direct-UI publish: when the scan resolved a webui container
+    # port (direct template or ingress-only fallback over declared ports),
+    # publish it right away — remapped out of the privileged range — instead
+    # of relying on the post-boot socket detection alone. Detection only
+    # covers the first ~20s of boot and loses the race against slow
+    # s6-overlay init systems (file-explorer ended up with ONLY the
+    # ingress port published, and ingress 403s everything here). Skipped
+    # when the add-on config itself already publishes the port (non-null
+    # host port) or the port is ingress-only. Recorded in extra_ports so
+    # meta.extra_publish reproduces it on update.
+    webui_cport = addon.get("webui_port")
+    static_webui_host = None
+    if (
+        webui_cport
+        and webui_cport != addon.get("ingress_port")
+        and not addon["host_network"]
+    ):
+        already = any(
+            hp is not None and str(hp) == str(webui_cport)
+            for hp in (addon.get("ports") or {}).values()
+        ) or any(
+            pub.split(":")[-1].split("/")[0] == str(webui_cport)
+            for pub in extra_ports
+        )
+        if not already:
+            static_webui_host = publish_host_port(webui_cport)
+            extra_ports.append(f"{static_webui_host}:{webui_cport}")
+            print(
+                f"[ha-apps] publishing direct web UI on port "
+                f"{static_webui_host} (container port {webui_cport})"
+            )
     run_args = build_run_args(addon, args.slug, extra_ports=extra_ports)
     run(run_args)
     wait_port = special.get("wait_port")
@@ -1191,9 +1248,10 @@ def cmd_install(args):
     # ingress-only add-ons (no declared webui/ingress port): the app
     # still listens on its own port — detect it from the container's
     # socket table, then republish. Images typically declare no EXPOSE,
-    # so this can only be learned once the app is up.
-    host_port = None
-    webui_target = None
+    # so this can only be learned once the app is up. Skipped entirely
+    # when the static publish above already covered the direct UI port.
+    host_port = static_webui_host
+    webui_target = webui_cport if static_webui_host else None
     fwd = None
     extra_publish = list(extra_ports)
     ingress_port = addon.get("ingress_port")
@@ -1201,6 +1259,7 @@ def cmd_install(args):
         addon["raw"].get("ingress")
         and addon.get("webui") == "ingress"
         and not addon["host_network"]
+        and not static_webui_host
     ):
         # two cases: ingress-only add-ons declare no port at all, so the
         # web UI listener can only be learned once the app is up. With a
