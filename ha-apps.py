@@ -563,7 +563,11 @@ def normalize(slug, repo_name, cfg, addon_dir, arch, have_services=None):
         "icon": icon,
         "webui": webui or ("ingress" if cfg.get("ingress") else None),
         "webui_port": webui_port,
+        "ingress": bool(cfg.get("ingress")),
         "ingress_port": cfg.get("ingress_port"),
+        "ingress_stream": bool(cfg.get("ingress_stream")),
+        "panel_icon": cfg.get("panel_icon"),
+        "panel_title": cfg.get("panel_title"),
         "ports": ports,
         "ports_description": cfg.get("ports_description") or {},
         "host_network": bool(cfg.get("host_network")),
@@ -1169,7 +1173,37 @@ def cmd_config(args):
     print(f"[ha-apps] {args.slug} options updated, container restarted")
 
 
+SUPERVISOR_IP = "172.30.32.2"
+
+
+def ensure_supervisor_ip():
+    """Loopback alias the ingress emulation binds its connections to.
+
+    Add-on nginx ACLs trust only the HAOS supervisor IP; carrying it as
+    a host alias lets the proxy spoof that source generically instead of
+    patching every add-on. Idempotent, needs root, best effort.
+    """
+    try:
+        chk = subprocess.run(
+            ["ip", "addr", "show", "dev", "lo"], capture_output=True, text=True, timeout=10
+        )
+        if SUPERVISOR_IP in chk.stdout:
+            return True
+        proc = subprocess.run(
+            ["ip", "addr", "add", f"{SUPERVISOR_IP}/32", "dev", "lo"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if proc.returncode == 0:
+            print(f"[ha-apps] loopback alias {SUPERVISOR_IP} added (ingress emulation)")
+            return True
+        print(f"[ha-apps] WARNING could not add {SUPERVISOR_IP} to lo: {proc.stderr.strip()}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"[ha-apps] WARNING could not ensure {SUPERVISOR_IP} alias: {err}", file=sys.stderr)
+    return False
+
+
 def cmd_install(args):
+    ensure_supervisor_ip()
     addon = find_addon(args.slug)
     if not addon["supported"]:
         sys.exit(f"ha-apps: {args.slug} not supported: {addon['unsupported_reason']}")

@@ -212,3 +212,46 @@
 - Test trap: curl -b does not send a cookie whose Domain attribute
   does not match the connection host — testing via localhost with a
   forged Host header produces bogus 401s. Test against the real name.
+
+## 15.12.2026 (3) — ingress emulation: apps embedded in the HA sidebar
+
+The big one: add-on UIs now embed in the Home Assistant sidebar with
+automatic login, exactly like on HA-OS. The stock frontend already
+implements the whole client side (panel type "app", session bootstrap
+via WS, ingress_session cookie) — what was missing is everything the
+supervisor normally provides, now reimplemented in the integration:
+
+- ingress.py: session store (in-memory, 15 min sliding TTL), the WS
+  trio supervisor/ingress/session + validate_session + info, a minimal
+  supervisor/api endpoint (/ingress/panels only), and the HTTP proxy
+  view /api/hassio_ingress/<slug>/<path> adapted from core hassio
+  ingress.py (streaming, websocket forwarding, header filtering).
+- Sessions are bound to the HA user at creation; the proxy strips any
+  inbound X-Remote-User-* and stamps them from the session, so add-ons
+  auto-create/auto-login per HA user. Verified: filebrowser quantum
+  signs in as the HA user, /api/users?id=self = 200 through ingress,
+  no password prompt anywhere.
+- THE central trick — source-IP spoofing instead of per-app patching:
+  add-on nginx ACLs trust only 172.30.32.2 (the HAOS supervisor IP).
+  The host carries it as a loopback alias (CLI ensures it at install,
+  install.sh writes a systemd unit ha-apps-supervisor-ip.service for
+  boot persistence) and the proxy binds outgoing connections to it
+  (aiohttp TCPConnector local_addr) while connecting directly to the
+  container IP — no NAT in the path, the stock ACL passes unmodified,
+  works generically for every add-on that trusts the supervisor.
+  Verified with curl: 403 without, 200 with the spoofed source.
+- Panels reconcile on setup and after install/remove/update:
+  frontend.async_register_built_in_panel("app", url=slug, icon from
+  panel_icon, config={"addon": slug}). scan now passes through
+  ingress/ingress_stream/panel_icon/panel_title.
+- E2E verified via playwright through nest.z11.de: sidebar shows
+  "File Explorer", clicking it embeds the app, user auto-logged-in,
+  config tree browsable. Big-bundle load through the external chain
+  needs ~12 s on first open — that is the proxy path, not a bug.
+- PATH trap again: docker inspect inside the integration needs the
+  _find_binary-style fallback, the HA systemd unit has a minimal PATH
+  (first 502 cause).
+- Security notes: the ingress view is requires_auth=False BY DESIGN —
+  the random session cookie is the auth, exactly like the supervisor.
+  Panels and session creation are admin-only for now (conservative;
+  HAOS distinguishes per-addon panel_admin, not yet mapped).

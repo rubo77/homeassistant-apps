@@ -53,6 +53,30 @@ mkdir -p "$BASE_DIR"/{repos,data,share,ssl,addons,media,backup,cache}
 echo "Step 4: fetching the add-on catalog (git clone, takes a moment)"
 bash "$BIN_DIR/ha-apps" update-catalog
 
+echo "Step 5: supervisor loopback alias (ingress emulation)"
+UNIT=/etc/systemd/system/ha-apps-supervisor-ip.service
+if [ -d /etc/systemd/system ]; then
+    cat > "$UNIT" <<'UNITEOF'
+[Unit]
+Description=ha-apps supervisor loopback alias (172.30.32.2)
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'ip addr show dev lo | grep -q 172.30.32.2 || ip addr add 172.30.32.2/32 dev lo'
+ExecStop=/bin/sh -c 'ip addr del 172.30.32.2/32 dev lo 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable --now "$UNIT" 2>/dev/null ||         echo "NOTE: enable $UNIT manually for boot persistence" >&2
+else
+    ip addr show dev lo | grep -q 172.30.32.2 || ip addr add 172.30.32.2/32 dev lo
+    echo "NOTE: no systemd — re-add the alias after reboots" >&2
+fi
+
 echo "=== done ==="
 echo "Next: install the ha_apps custom component (HACS or copy"
 echo "custom_components/ha_apps into your HA config dir), add the"

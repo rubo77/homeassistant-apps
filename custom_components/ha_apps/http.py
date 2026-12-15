@@ -436,6 +436,12 @@ class HaAppsActionView(HomeAssistantView):
             setup = await _auto_integrate(hass, slug)
             if setup:
                 result["ha_integration"] = setup
+        if rc == 0 and action in ("install", "remove", "update"):
+            # sidebar panels + container IPs may have changed
+            from .ingress import async_reconcile_panels, invalidate_caches
+
+            invalidate_caches(hass)
+            await async_reconcile_panels(hass)
         return web.json_response(
             result,
             status=HTTPStatus.OK if rc == 0 else HTTPStatus.INTERNAL_SERVER_ERROR,
