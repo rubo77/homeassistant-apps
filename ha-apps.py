@@ -297,6 +297,15 @@ def cpu_has_flag(flag):
 # container is up (wyoming config flow with host/port)
 SPECIAL_INSTALLERS = {
     "file-explorer": {
+        # upstream nginx bug: the location block defines its own
+        # proxy_set_header, which drops ALL inherited ones including
+        # Host — quantum then mints the login cookie for Domain=backend
+        # and browsers reject it, so UI login always fails (API works).
+        # The patched template re-adds the forwarding headers; it is
+        # rendered into direct.conf by the s6 init on every boot.
+        "mounts": [
+            "patches/file-explorer/direct.gtpl:/etc/nginx/templates/direct.gtpl:ro",
+        ],
         "auto": [
             "The direct web UI port is published automatically - use "
             "the Web UI button. The ingress port only answers 403 in "
@@ -740,6 +749,20 @@ def build_run_args(addon, slug, extra_ports=()):
         # the Supervisor hands out fixed per-add-on IPs.
         "--tmpfs", "/tmp:rw,exec,mode=1777,size=256m",
     ]
+    for mount_spec in (addon.get("special") or {}).get("mounts") or []:
+        # host-side patch files shipped in the repo (relative to the
+        # directory ha-apps.py lives in) mounted over paths inside the
+        # container — persists across restarts and recreates
+        parts = mount_spec.split(":")
+        if len(parts) != 3:
+            print(f"[ha-apps] WARNING bad mount spec {mount_spec!r}", file=sys.stderr)
+            continue
+        src, dest, mode = parts
+        src_path = Path(__file__).resolve().parent / src
+        if not src_path.exists():
+            print(f"[ha-apps] WARNING mount source {src_path} missing", file=sys.stderr)
+            continue
+        args += ["--volume", f"{src_path}:{dest}:{mode}"]
     if addon["host_network"]:
         args += ["--network", "host"]
     else:

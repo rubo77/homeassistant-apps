@@ -171,3 +171,29 @@
   Neither CLI nor API merge-delete keys — suspect a remove+purge or
   manual intervention. Operational rule: after any reinstall check
   the password option.
+
+## 15.12.2026 — file-explorer browser login fixed (nginx cookie domain)
+
+- Root cause chain: filebrowser quantum never reads the JWT from the
+  login response body — it expects the session cookie. The backend
+  derives the cookie domain from the incoming Host/X-Forwarded-Host
+  header. The upstream direct.gtpl nginx template defines its own
+  `proxy_set_header X-Ingress-User ""` inside `location /`, and nginx
+  drops ALL inherited proxy_set_header directives once a location sets
+  its own — including `Host $http_host` from proxy_params.conf. So the
+  backend saw Host=backend (the upstream name) and minted the cookie
+  with `Domain=backend`, which every browser silently rejects for a
+  page served as nebelhaufen:8081. UI login always failed while the
+  API login (curl) returned 200 JWT.
+- Fix is generic store machinery, not a container hack: new
+  `mounts` list in SPECIAL_INSTALLERS mounts repo-shipped patch files
+  over in-container paths (resolved relative to the ha-apps.py dir).
+  `patches/file-explorer/direct.gtpl` re-adds the Host/X-Forwarded-*
+  headers inside the location block; the s6 init renders it into
+  direct.conf on every boot, so it survives restarts and recreates.
+  deploy-ha-apps.sh rsyncs patches/ alongside ha-apps.py.
+- Verified end-to-end: login POST → cookie without Domain=backend →
+  /api/users?id=self returns 200 (was 401 before).
+- Upstream bug in hassio-addons/app-file-explorer direct.gtpl still
+  unfixed (checked 15.12.2026, version "dev"). If fixed upstream, the
+  mount becomes a no-op-equivalent and can be dropped.
