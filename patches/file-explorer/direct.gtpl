@@ -7,7 +7,6 @@ server {
     {{ end }}
 
     include /etc/nginx/includes/server_params.conf;
-    include /etc/nginx/includes/proxy_params.conf;
 
     proxy_redirect off;
 
@@ -24,15 +23,11 @@ server {
     # can claim to be somebody.
     location / {
         proxy_set_header X-Ingress-User "";
-        # nginx drops ALL inherited proxy_set_header directives once a
-        # location defines its own — without this the backend sees the
-        # upstream name as Host and quantum mints the login cookie for
-        # Domain=backend, which every browser rightly rejects (upstream
-        # bug in hassio-addons/app-file-explorer).
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Real-IP $remote_addr;
+
+        # proxy_params.conf is included here rather than at server level:
+        # a proxy_set_header of this location's own would otherwise drop
+        # every inherited one, including Host.
+        include /etc/nginx/includes/proxy_params.conf;
 
         proxy_pass http://backend;
     }

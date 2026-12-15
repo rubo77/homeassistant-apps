@@ -297,12 +297,14 @@ def cpu_has_flag(flag):
 # container is up (wyoming config flow with host/port)
 SPECIAL_INSTALLERS = {
     "file-explorer": {
-        # upstream nginx bug: the location block defines its own
-        # proxy_set_header, which drops ALL inherited ones including
-        # Host — quantum then mints the login cookie for Domain=backend
-        # and browsers reject it, so UI login always fails (API works).
-        # The patched template re-adds the forwarding headers; it is
-        # rendered into direct.conf by the s6 init on every boot.
+        # upstream nginx bug (hassio-addons/app-file-explorer#22): the
+        # location block defines its own proxy_set_header, which drops
+        # ALL inherited ones including Host — quantum then mints the
+        # login cookie for Domain=backend and browsers reject it, so UI
+        # login always fails (API works). The patched template includes
+        # proxy_params.conf inside the location; it is rendered into
+        # direct.conf by the s6 init on every boot. Drop this mount once
+        # the upstream PR is merged and released.
         "mounts": [
             "patches/file-explorer/direct.gtpl:/etc/nginx/templates/direct.gtpl:ro",
         ],

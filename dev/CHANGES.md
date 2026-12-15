@@ -197,3 +197,18 @@
 - Upstream bug in hassio-addons/app-file-explorer direct.gtpl still
   unfixed (checked 15.12.2026, version "dev"). If fixed upstream, the
   mount becomes a no-op-equivalent and can be dropped.
+
+## 15.12.2026 (2) — upstream PR filed, patch aligned
+
+- Filed https://github.com/hassio-addons/app-file-explorer/pull/22
+  fixing the nginx header inheritance bug in both direct.gtpl and
+  ingress.gtpl (the Ingress server had the same latent structure).
+- Local patch aligned to the upstream fix shape: instead of re-adding
+  single headers, proxy_params.conf is now included inside the
+  location block. Difference that matters: the first local patch
+  missed Accept-Encoding/Connection/Upgrade, which the event stream
+  and websocket upgrade need. Re-verified end to end after restart:
+  login 200 + /api/users?id=self 200 with cookie domain matching.
+- Test trap: curl -b does not send a cookie whose Domain attribute
+  does not match the connection host — testing via localhost with a
+  forged Host header produces bogus 401s. Test against the real name.
